@@ -1,0 +1,62 @@
+Concepts
+
+A **session** is a scoped, time-bounded delegation from a wallet's admin key to another key. The session key can act on the wallet, but only within the granted permissions, and only until the expiry.
+
+Permissions are enforced onchain. A session that tries to call a contract outside its allowlist, or spend beyond its cap, reverts at validation time. There is no off-chain trust assumption.
+
+## Anatomy of a session
+
+```
+type Session = {
+  walletAddress: Address;       // the wallet this session can act on
+  signer: Signer;               // the session key (agent signs with this)
+  publicKey: Hex;               // identifier onchain
+  permissions: SessionPermissions;
+  expiry: number;               // unix epoch seconds
+};
+ 
+type SessionPermissions = {
+  calls?: readonly CallPermission[];   // allowed contracts / signatures
+  spend?: readonly SpendPermission[];  // per-token caps, per period
+};
+```
+
+## Permission shapes
+
+**Call permissions** restrict which contracts and methods the session can hit:
+
+```
+calls: [
+  { to: "0xUniswapRouter..." },             // any method on this contract
+  { signature: "transfer(address,uint256)" }, // any contract, this method
+  { signature: "swap(...)", to: "0xPool" }, // both, AND semantics
+]
+```
+
+**Spend permissions** cap how much the session can move per token, per period. Periods are fixed on the UTC clock (a day starts at 00:00, a week on Monday, a month on the 1st):
+
+```
+spend: [
+  { limit: 100_000_000n, period: "day", token: "0xUSDC..." }, // 100 USDC/day on Ethereum (6 decimals)
+  { limit: 10n ** 16n, period: "hour" },                       // 0.01 ETH/hour (native)
+]
+```
+
+`limit` is in the token's smallest unit, so the number depends on that token's decimals **on that chain**. The same stablecoin uses 6 decimals on Ethereum and 18 on BNB Chain: 100 USDT/day on BNB is `100n * 10n ** 18n`, not `100_000_000n`.
+
+## Lifecycle
+
+| Stage | Function | Keystore impact |
+| --- | --- | --- |
+| Grant | `grantSession` | Write. Session public key registered by default (`register: false` skips; registrable later). |
+| Use | `execute(session, calls)` | None. |
+| Verify | Any client reads `isValidKey` | None. Free, unlimited. |
+| Revoke | `revokeSession` | Write (gated by `onlyKeyOwnerOrValidator`). Session revoked (monotonic: cannot be reactivated). |
+| Expire | Automatic at `expiry` | None. No transaction. |
+
+Reads are free and unlimited, which is what makes cross-agent and cross-app verification practical.
+
+## Notes
+
+* **Sessions must match the grant on execute.** The session's `permissions + expiry + publicKey` values must equal what was committed at grant time — a lossy round-trip (bigints turned into numbers, re-cased hex) breaks the match. Never `JSON.stringify` a `Session` directly: it throws on bigint spend limits, and the object embeds the session's private key. Persist with `serializeSession` (JSON-safe, no secret) and restore with `deserializeSession(stored, signer)`, keeping the key itself in your own secret store.
+* **`permissions.calls` omitted = unrestricted.** If you don't pass `calls`, the session can call any contract within its spend cap. Set both unless that's truly what you want.

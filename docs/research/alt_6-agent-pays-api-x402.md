@@ -1,0 +1,63 @@
+Build with Altana
+
+An agent needs to call a paid API — data, inference, a service — priced per request via the **x402** HTTP standard. With an Altana session key it pays autonomously, capped and revocable, no human in the loop per call.
+
+The session key signs an x402 payment authorization; a facilitator settles it on-chain. The signature is an ERC-1271 smart-account signature, verified on-chain — not a raw EOA signature.
+
+## 1. Provision the wallet once
+
+Grant a scoped session, then set up the payment rail. For the **permit2** rail (works with any token approved to Permit2, including Binance B402):
+
+```
+import { createClient, BNB, PERMIT2_ADDRESS, signerFromPrivateKey } from "@altananetwork/sdk";
+ 
+const client = createClient({ chains: [BNB] });
+const admin = signerFromPrivateKey("0x...");
+const wallet = await client.createWallet({ signer: admin });
+const USDC = "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d"; // BNB USDC
+ 
+const session = await client.grantSession({
+  wallet, signer: admin,
+  permissions: {
+    calls: [{ to: USDC }],
+    spend: [{ limit: 1_000_000_000_000_000_000n, period: "day", token: USDC }],
+  },
+  expiry: Math.floor(Date.now() / 1000) + 24 * 60 * 60,
+});
+ 
+await client.approveTokenForPermit2({ wallet, signer: admin, token: USDC });
+await client.approveSignatureChecker({ wallet, signer: admin, session, checker: PERMIT2_ADDRESS });
+```
+
+The cap names the token the agent pays in. Before each payment is signed, the SDK measures it against that cap and refuses one that would pass it: see the spend cap.
+
+## 2. The agent pays and fetches
+
+Hand the agent the `session`. From then on, paying is one call:
+
+```
+const res = await client.fetchWithX402({
+  session,
+  url: "https://api.example.com/paid-endpoint",
+});
+// 402 → sign payment → retry → 200 + content, transparently.
+console.log(res.status, await res.text());
+```
+
+## Choosing the rail
+
+| Rail | Use when | Checker |
+| --- | --- | --- |
+| **permit2-exact** | any Permit2-approved token; Binance B402 | Permit2 |
+| **EIP-3009** | Circle FiatTokenV2\_2 USDC (Base/Ethereum) | the token |
+
+`fetchWithX402` picks the best payable option from the 402 automatically, preferring your chain and the permit2 rail.
+
+## Related
+
+* x402 payments — the full API
+* approveSignatureChecker · approveTokenForPermit2
+* Off-chain signatures (ERC-1271) — why and how it verifies
+* grantSession — scoping the session
+
+> Run `fetchWithX402` server-side: third-party x402 endpoints commonly omit `X-PAYMENT` from their CORS allow-list, so browsers can't POST the payment.

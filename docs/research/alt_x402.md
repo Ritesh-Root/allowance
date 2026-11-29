@@ -1,0 +1,198 @@
+SDK
+
+`x402` is an HTTP 402 flow: a server answers `402` with payment requirements, the client signs an authorization, base64-encodes it into an `X-PAYMENT` header, and retries. A facilitator settles the authorization on-chain. `fetchWithX402` does this transparently from a session key — the agent just calls a URL.
+
+Both supported rails verify the session key on-chain via ERC-1271:
+
+* **permit2-exact** (the reliable rail — any token approved to Permit2). Includes Binance **B402**, which binds the recipient with a Permit2 *witness* (`permitWitnessTransferFrom`). Checker = Permit2.
+* **exact / EIP-3009** (the standard x402 wire). Only works for tokens whose EIP-3009 is ERC-1271-aware (Circle FiatTokenV2\_2, e.g. Base/Ethereum USDC). Checker = the token.
+
+## Pay for a resource
+
+```
+import { createClient, BNB } from "@altananetwork/sdk";
+ 
+const client = createClient({ chains: [BNB] });
+// `session` from grantSession; the wallet must have approved Permit2 + the checker (below).
+ 
+const res = await client.fetchWithX402({
+  session,
+  url: "https://api.example.com/paid-endpoint",
+  // chainId defaults to the client's default chain; override to target another.
+});
+ 
+console.log(res.status, await res.text()); // 200 + paid content
+```
+
+## Who verifies the payment, and the approvals that follow from it
+
+A payment from a smart account is an ERC-1271 signature, so some contract calls
+`isValidSignature` on the wallet to check it. The account answers:
+
+```
+isValid = _isSuperAdmin(keyHash) || _getKeyExtraStorage(keyHash).checkers.contains(msg.sender);
+```
+
+It gates on `msg.sender`. A **super-admin** key passes from any caller, which is
+why an admin-signed payment needs no setup. A **session** key passes only from a
+contract the account has approved as a signature checker **for that key**. The
+checker is whoever calls back: `Permit2` on the permit2 rails, and the token
+itself on the eip3009 rail, since a FiatTokenV2-style token verifies
+`transferWithAuthorization` in its own code.
+
+The permit2 rails need a second, unrelated approval. Permit2 moves the token
+with `permitTransferFrom`, an ordinary `transferFrom`, so the wallet must have
+approved Permit2 as an ERC-20 spender.
+
+So a session paying over permit2 needs two approvals, and over eip3009 one.
+`grantSession` makes them in the same intent that authorizes the session:
+
+```
+const session = await client.grantSession({
+  wallet,
+  signer: admin,
+  permissions: { spend: [{ token: USDC, limit: 200_000n, period: "day" }] },  // 0.2 USDC a day
+  expiry: Math.floor(Date.now() / 1000) + 3600,
+  x402Tokens: [USDC],   // approves USDC to Permit2, and both checkers for this key
+});
+```
+
+Or as their own transactions, for a session that already exists:
+
+```
+import { PERMIT2_ADDRESS } from "@altananetwork/sdk";
+ 
+await client.approveTokenForPermit2({ wallet, signer: admin, token: USDC });
+await client.approveSignatureChecker({ wallet, signer: admin, session, checker: PERMIT2_ADDRESS });
+// eip3009 rail: the checker is the token
+await client.approveSignatureChecker({ wallet, signer: admin, session, checker: USDC });
+```
+
+`fetchWithX402` reads both before it pays and refuses when one is missing,
+naming it. `checkX402Approvals(session, requirement)` returns the same reading
+as data — which rail, which checker, the allowance against the amount, and the
+key hash — so a UI can show it. Both are reads that cost no gas.
+
+An approval is per chain and per key, like the authorization itself: the
+account's storage is its own on each chain, and a new session starts with none.
+
+## The spend cap
+
+The account applies a session's spend caps where it sees a spend, which is
+inside `execute`. An x402 payment does not pass through there. The session
+signs an authorization and the seller's side moves the token with it, so the
+only thing the account is asked is whether the signature is from a key it
+accepts. No amount reaches it.
+
+The SDK is what signs, so the SDK applies the cap. Before `fetchWithX402`
+signs, it takes each spend cap the session holds on the token the seller asks
+for and adds up:
+
+* the payment's amount,
+* what the account recorded for the key in the cap's current period, read from
+  the account (the session's spending through `execute`),
+* what this process has already signed for x402 in that period.
+
+Over the limit, nothing is signed and the call throws an
+`AltanaError` with code `spend_limit_exceeded`, in the token's
+own units:
+
+```
+This session key's spending limit does not cover this payment for
+https://api.example.com/paid-endpoint: it asks 0.3 USDC, and 0.2 USDC of the
+0.2 USDC daily limit is left. Grant a new session key with a higher limit, as
+limits cannot be raised.
+```
+
+A cap names its token (`{ token: USDC, limit, period }`). A session with no cap
+on the payment token has no limit to apply and pays what the seller asks, so
+set one for every token in `x402Tokens` that should be bounded. The allowed
+`calls` of a session are about `execute` as well: an x402 payment calls
+nothing from the wallet, and the seller it pays is whoever answered the
+request.
+
+Periods are fixed on the UTC clock, the same ones the account uses: a day
+starts at 00:00, a week on Monday, a month on the 1st.
+
+The count of x402 payments lives in the process that signs them and starts
+again when it does; the amount of any single payment is always measured
+against the cap. The check belongs to this SDK: `signX402Payment` signs
+without it (call `checkX402SpendCap(session, requirement)` first), and so does
+anything else holding the session key. A short `expiry` and a wallet holding
+only its working balance bound a session whatever signs with it.
+
+## Parameters
+
+```
+client.fetchWithX402(opts: ClientFetchWithX402Options): Promise<Response>;
+ 
+type ClientFetchWithX402Options = {
+  session: Session;
+  url: string;
+  init?: RequestInit;
+  /** Only pay options on this chain when any match. Defaults to the client's chain. */
+  chainId?: number;
+  /** Preferred rail when a chain offers several. Defaults to "permit2". */
+  preferRail?: "permit2" | "eip3009";
+  /** Read the two approvals before paying, and refuse when one is missing. Default true. */
+  checkApprovals?: boolean;
+  /** Apply the session's spend cap on the token before signing. Default true. */
+  checkSpendCap?: boolean;
+};
+```
+
+Non-402 responses pass through untouched; a 402 is parsed, the best payable option is selected (preferring the requested chain, then the permit2 rail), signed, and retried.
+
+## Lower-level helpers
+
+For servers/facilitators or custom flows, the standalone functions are also exported:
+
+```
+import {
+  fetchWithX402,          // fetchWithX402(session, url, init?, { chainId, preferRail })
+  selectX402Requirement,  // choose an option from a 402 `accepts[]`
+  signX402Payment,        // sign one requirement → { header, payload }
+  checkX402SpendCap,      // read a requirement against the session's spend caps, before signing
+  buildPermit2TypedData,        // plain PermitTransferFrom
+  buildPermit2WitnessTypedData, // permit2-exact PermitWitnessTransferFrom (B402)
+  buildEip3009TypedData,        // TransferWithAuthorization
+  encodeXPaymentHeader,
+  networkToChainId,             // CAIP-2 "eip155:56" → 56; aliases bnb, base, ethereum, bnb-testnet, celo, celo-sepolia
+  normalizeResource,            // 402 `resource` (object or URL string) → { url, ... }
+  PERMIT2_ADDRESS,
+} from "@altananetwork/sdk";
+```
+
+## B402 wire compatibility
+
+Real b402 merchants (CoinMarketCap and the BNB Agent Studio ecosystem) read a
+few envelope fields under different names than the plain x402 sample does.
+`fetchWithX402` and `signX402Payment` emit both dialects, so the same payment is
+readable by b402 merchants and by anything already integrated against Altana:
+
+* **`resource`.** The envelope carries a top-level `resource` object saying what
+  the payment buys, echoed from the 402 body. Merchants reject an envelope
+  without it: CoinMarketCap answers `payment header resource is null`.
+  `fetchWithX402` carries it across automatically, accepting either the object
+  form or a bare URL string, and falling back to the requested URL.
+* **`permit2Authorization`.** Permit2 payloads carry the authorization twice:
+  under `permit` with a sibling `from` (the Altana dialect), and under
+  `permit2Authorization` with `from` nested inside (the b402 dialect). Same
+  values, one signature.
+* **`PAYMENT-SIGNATURE`.** The envelope is sent under both `X-PAYMENT` and
+  `PAYMENT-SIGNATURE`, since some b402 merchants read only the latter.
+
+When passing a requirement to `signX402Payment` yourself, set `resource` on it
+so the envelope carries one. The envelope is signed as x402 **v2** unless the
+requirement carries an `x402Version` of its own, or you pass
+`{ x402Version: 1 }` for a merchant that speaks v1 and does not say so. A v2
+`accepts[]` entry never carries a version (it belongs to the 402 body), so
+there is nothing to copy down when you hand one straight over;
+`fetchWithX402` stamps the body's version for you.
+
+## Notes
+
+* **Pay once per call.** `fetchWithX402` signs one authorization and retries once. If the merchant answers that retry with another 402, the settlement failed on its side and the response is returned to you unchanged. Do not loop back into `fetchWithX402` blindly: a merchant that reports "failed" for a transfer it did broadcast would collect twice. Altana's own merchant package never does this (a broadcast payment is answered 200 with a pending receipt), but before re-paying a third-party merchant, check the first authorization's on-chain state.
+* **Browser limitation.** Third-party x402 endpoints often omit `X-PAYMENT` from CORS `Access-Control-Allow-Headers`, so a browser can't POST the payment. Run `fetchWithX402` server-side.
+* The signature is a 98-byte ERC-1271 envelope, not an EOA signature — see Off-chain signatures. A facilitator must verify via `isValidSignature`.
+* **Which rail carries a smart-account signature.** The settling contract verifies it, so the rail decides which contract calls `isValidSignature` on the wallet — and that contract must be an approved signature checker for the key. `Permit2.permitWitnessTransferFrom` verifies through ERC-1271, so `permit2-exact` carries an Altana wallet's signature with Permit2 as the checker. An EIP-3009 token verifies `transferWithAuthorization` in its own code, so the `eip3009` rail carries it with the token as the checker. Circle's USDC and `$U` both verify through `SignatureChecker`, so both rails carry an Altana wallet's signature once the matching approval is set; granting with `x402Tokens` sets both.
