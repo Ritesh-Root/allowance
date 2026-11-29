@@ -33,3 +33,14 @@ work on mainnet with any of the three. buy's 402 accepts all three on Celo mainn
 ## Next
 - Mainnet run with ~$1 USDC (needs owner funding) + attribution check with `parseAttribution`.
 - Start `packages/core` (policy + receipts + patched x402 fetch) and `packages/mcp`.
+
+## Day-1 build, end to end through the MCP server (Celo Sepolia)
+| Step | Result | Proof |
+|---|---|---|
+| `allowance grant --daily 0.05 --days 2` (CLI, owner key) | ✅ | tx `0xee304f76…0931db` |
+| MCP `allowance_pay_fetch` → buy Reddit search $0.005 | ✅ 200 | tx `0xb3630987…61c35` |
+| buy YouTube search from the same wallet | ✅ 200 | tx `0x734be01e…d350` |
+| buy X search from the smart wallet | ❌ 502 `provider_error`, `paymentSettled:false` | works from buy's own EOA wallet; looks provider-side, not yet reported to buy; receipt marked failed |
+
+New gotcha: **send exactly one payment header.** buy reads `X-PAYMENT` as v1; a v2 envelope there is
+rejected with `no_matching_requirements` even when `PAYMENT-SIGNATURE` carries the same value.
