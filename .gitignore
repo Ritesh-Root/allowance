@@ -5,3 +5,5 @@ node_modules/
 *.db
 dist/
 .secrets/
+spike/node_modules/
+spike/.buy/
