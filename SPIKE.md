@@ -44,3 +44,15 @@ work on mainnet with any of the three. buy's 402 accepts all three on Celo mainn
 
 New gotcha: **send exactly one payment header.** buy reads `X-PAYMENT` as v1; a v2 envelope there is
 rejected with `no_matching_requirements` even when `PAYMENT-SIGNATURE` carries the same value.
+
+## Attribution on Altana (checked with `@celo/attribution-tags` `verifyTx`)
+| Tx | Tagged? |
+|---|---|
+| `grantSession` (2×) with client `appCode` set | ❌ intent decoded, `attribution: null` |
+| Altana's automatic ERC-8004 registration | ❌ `attribution: null` |
+| `setErc8004AgentUri` via `execute` with `attribution: attributionTag([...])` | ✅ `["altana","allowance","celo_87abb5b402ed"]`, sender = our wallet, tx `0x6477a855…2d9b` |
+
+So: only `execute` calls carry the tag. Grants/revokes and the auto identity mint do not count as
+tagged activity. The tag sits inside the relayed intent, so a naive "does input end with the suffix"
+check says untagged; `verifyTx`/`verifyIntents` decode it. x402 payments carry no tag at all (credited
+by registered PayTo / agent wallet).
