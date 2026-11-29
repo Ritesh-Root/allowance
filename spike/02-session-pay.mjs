@@ -5,7 +5,7 @@ import { generatePrivateKey } from 'viem/accounts'
 const F = new URL('../.secrets/spike-testnet.json', import.meta.url)
 const s = JSON.parse(fs.readFileSync(F))
 const USDC = '0x01C5C0122039549AD1493B8220cABEdD739BC44E' // Celo Sepolia USDC
-const client = createClient({ chains: [CELO_SEPOLIA], appCode: ['allowance', 'celo_68e51bb8e49b'],
+const client = createClient({ chains: [CELO_SEPOLIA], appCode: ['allowance', 'celo_87abb5b402ed'],
   agentIdentity: { name: 'Allowance (spike)', description: 'Pocket money for AI agents: capped, revocable x402 payments.', endpoint: 'https://github.com/Ritesh-Root/allowance' } })
 const admin = signerFromPrivateKey(s.adminKey)
 const wallet = await client.createWallet({ signer: admin })

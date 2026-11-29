@@ -99,7 +99,7 @@ allowance/
 | Mon 7  | submit before 09:00 GMT |
 
 ## Blocked on Ritesh (only you can do)
-- [ ] Register on loops.house → get assigned attribution code (celo_xxx)
+- [x] Registered on loops.house → attribution code `celo_87abb5b402ed`, agent wallet `0x476F2F214176De92367502533C75105573b23595`
 - [ ] Self app passport scan (Self Agent ID)
 - [ ] Fund owner wallet with a few USDC on Celo mainnet (faucet gives 0.10 USD₮ only)
 - [ ] Recruit 3–5 dev friends as real users
