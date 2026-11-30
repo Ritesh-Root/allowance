@@ -17,6 +17,7 @@ Owner commands
   approvals                            pending ask-first requests
   approve <id> | deny <id>             answer one
   policy [--ask-above usd] [--allow host,..] [--disallow host,..]
+  dashboard                            local web page: spend, receipts, approve/deny, revoke
 
 Agent
   mcp                                  run the MCP server (stdio)
@@ -123,6 +124,11 @@ Never send transactions from this wallet with another tool: it is an EIP-7702 ac
       p.allowHosts = [...new Set([...p.allowHosts, ...split(values.allow)])].filter((h) => !split(values.disallow).includes(h));
       writeConfig({ ...cfg, policy: p });
       out({ policy: p, note: "The daily cap is part of the on-chain session; change it with `allowance grant`." });
+      return;
+    }
+    case "dashboard": {
+      const { runDashboard } = await import("./dashboard.js");
+      out(`Dashboard: ${await runDashboard(Number(process.env.ALLOWANCE_DASHBOARD_PORT ?? 4402))}\n(local only; Ctrl+C to stop)`);
       return;
     }
     case "mcp": {

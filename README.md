@@ -52,6 +52,8 @@ Then ask your agent: *"Search Reddit for posts about Celo stablecoins using my a
 | `allowance_pay_fetch` | Fetches the URL, pays once if it answers 402, returns content + receipt |
 | `allowance_receipts` | Recent payments with reason, amount, status, tx |
 
+Owner dashboard: `allowance dashboard` serves a local page (127.0.0.1, token-protected) with spend vs cap, receipts, Approve/Deny for ask-first requests, and the Revoke kill switch.
+
 The agent cannot grant, revoke, approve or change policy. Those are owner commands.
 
 ## Owner rules
